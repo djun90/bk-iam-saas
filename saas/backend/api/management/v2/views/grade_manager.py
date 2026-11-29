@@ -139,8 +139,10 @@ class ManagementGradeManagerViewSet(ManagementAPIPermissionCheckMixin, GenericVi
         auth_system_ids = list({i["system"] for i in data["authorization_scopes"]})
         self.verify_system_scope(role_source.source_system_id, auth_system_ids)
 
-        # 静默剔除：已交接权限在 TTL 内不允许通过全量 members 写回
-        data["members"] = self.suppression_biz.filter(HandoverObjectType.ROLE_IDS.value, str(role.id), data["members"])
+        # 接入系统全量同步 members 时，最近交接过该管理员角色的成员替换为交接记录中的接收人
+        data["members"] = self.suppression_biz.replace(
+            HandoverObjectType.ROLE_IDS.value, str(role.id), data["members"]
+        )
 
         # 兼容member格式
         data["members"] = [{"username": username} for username in data["members"]]

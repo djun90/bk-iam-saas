@@ -203,8 +203,10 @@ class ManagementSubsetManagerViewSet(GenericViewSet):
 
         # 名称唯一性检查
         self.role_check_biz.check_subset_manager_unique_name(grade_manager, data["name"], role.name)
-        # 静默剔除：先过滤再校验配额，避免被忽略成员占用配额
-        data["members"] = self.suppression_biz.filter(HandoverObjectType.ROLE_IDS.value, str(role.id), data["members"])
+        # 最近交接过该管理员角色的成员替换为交接记录中的接收人；先替换再校验配额
+        data["members"] = self.suppression_biz.replace(
+            HandoverObjectType.ROLE_IDS.value, str(role.id), data["members"]
+        )
         # 检查成员数量是否满足限制
         self.role_check_biz.check_member_count(role.id, len(data["members"]))
 

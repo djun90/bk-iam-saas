@@ -283,10 +283,7 @@ class ManagementGroupMemberViewSet(GenericViewSet):
         # 成员Dict结构转换为Subject结构，并去重
         members = list(set(parse_obj_as(List[Subject], members_data)))
 
-        # 排除组织架构中不存在的成员
-        members = remove_not_exist_subject(members)
-
-        # 静默剔除：过滤放在配额/范围校验之前，避免被忽略成员占用配额
+        # 静默剔除：最近交接过该用户组的用户不再加入；过滤放在范围/配额校验之前，避免被忽略成员占用配额
         allowed_usernames = self.suppression_biz.filter(
             HandoverObjectType.GROUP_IDS.value,
             str(group.id),
@@ -299,6 +296,8 @@ class ManagementGroupMemberViewSet(GenericViewSet):
         self.group_check_biz.check_role_subject_scope(role, members)
         self.group_check_biz.check_member_count(group.id, len(members))
 
+        # 排除组织架构中不存在的成员
+        members = remove_not_exist_subject(members)
         if members:
             # 添加成员
             self.biz.add_members(group.id, members, expired_at)

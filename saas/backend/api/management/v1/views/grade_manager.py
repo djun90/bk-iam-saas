@@ -239,17 +239,16 @@ class ManagementGradeManagerMemberViewSet(GenericViewSet):
         serializer.is_valid(raise_exception=True)
 
         members = list(set(serializer.validated_data["members"]))
-        # 静默剔除：先过滤再校验配额，避免被忽略成员占用配额
-        members = self.suppression_biz.filter(HandoverObjectType.ROLE_IDS.value, str(role.id), members)
+        # 最近交接过该管理员角色的成员，替换为交接记录中的接收人，避免权限被写回交出人（先替换再校验配额）
+        members = self.suppression_biz.replace(HandoverObjectType.ROLE_IDS.value, str(role.id), members)
         # 检查成员数量是否满足限制
         self.role_check_biz.check_member_count(role.id, len(members))
 
         # 批量添加成员(添加时去重)
-        if members:
-            self.role_with_perm_group_biz.batch_add_grade_manager_member(role, members, request.user.username)
+        self.role_with_perm_group_biz.batch_add_grade_manager_member(role, members, request.user.username)
 
-        # 审计：记录请求的原始成员，抑制明细见 readd_suppression 日志
-        audit_context_setter(role=role, members=serializer.validated_data["members"])
+        # 审计：记录实际生效的成员，替换明细见 readd_suppression 日志
+        audit_context_setter(role=role, members=members)
 
         return Response({})
 

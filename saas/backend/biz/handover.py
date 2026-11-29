@@ -12,7 +12,7 @@ import json
 import logging
 from abc import ABC, abstractmethod
 from datetime import timedelta
-from typing import Any, Dict, List, Set, Type
+from typing import Any, Dict, List, Type
 
 from django.conf import settings
 from django.db import transaction
@@ -413,36 +413,70 @@ class HandoverSuppressionBiz:
     """抑制接入系统把已成功交接走的权限重新写回交出人"""
 
     @staticmethod
-    def get_suppressed(object_type: str, object_id: str, usernames: List[str]) -> Set[str]:
-        """返回 TTL 内已成功交接、且命中 object_id 的用户名集合"""
+    def get_handover_map(object_type: str, object_id: str, usernames: List[str]) -> Dict[str, str]:
+        """返回 TTL 内已成功交接、且命中 object_id 的 {交出人: 接收人}，同一交出人多次交接时取最近一次"""
         ttl = settings.BKAPP_READD_SUPPRESSION_TTL_DAYS
         if ttl <= 0 or not usernames:
-            return set()
+            return {}
 
         records = list(
             HandoverRecord.objects.filter(
                 handover_from__in=usernames,
-                status__in=(HandoverStatus.SUCCEED.value, HandoverStatus.PARTIAL_FAILED.value),
                 created_time__gt=timezone.now() - timedelta(days=ttl),
-            ).values_list("id", "handover_from")
+            )
+            .order_by("created_time", "id")
+            .values_list("id", "handover_from", "handover_to")
         )
         if not records:
-            return set()
+            return {}
 
+        # 以子任务状态为准：对象的交接任务已成功即说明权限已交出，无需等整条交接记录执行完
         hit_record_ids = set(
             HandoverTask.objects.filter(
-                handover_record_id__in=[rid for rid, _ in records],
+                handover_record_id__in=[rid for rid, _, _ in records],
                 status=HandoverTaskStatus.SUCCEED.value,
                 object_type=object_type,
                 object_id=object_id,
             ).values_list("handover_record_id", flat=True)
         )
-        return {username for rid, username in records if rid in hit_record_ids}
+        # 记录按时间升序遍历，后出现的覆盖先出现的，保留最近一次交接的接收人
+        return {handover_from: handover_to for rid, handover_from, handover_to in records if rid in hit_record_ids}
 
     @classmethod
     def filter(cls, object_type: str, object_id: str, usernames: List[str]) -> List[str]:
-        """过滤最近交接过的用户"""
-        suppressed = cls.get_suppressed(object_type, object_id, usernames)
-        if not suppressed:
+        """剔除最近交接过该对象的用户"""
+        handover_map = cls.get_handover_map(object_type, object_id, usernames)
+        if not handover_map:
             return usernames
-        return [username for username in usernames if username not in suppressed]
+
+        for username, handover_to in handover_map.items():
+            logger.info(
+                "readd_suppression filter: username=%s handover_to=%s object_type=%s object_id=%s",
+                username,
+                handover_to,
+                object_type,
+                object_id,
+            )
+        return [username for username in usernames if username not in handover_map]
+
+    @classmethod
+    def replace(cls, object_type: str, object_id: str, usernames: List[str]) -> List[str]:
+        """将最近交接过该对象的用户替换为交接记录中的接收人，并去重（保持原有顺序）"""
+        handover_map = cls.get_handover_map(object_type, object_id, usernames)
+        if not handover_map:
+            return usernames
+
+        result: List[str] = []
+        for username in usernames:
+            target = handover_map.get(username, username)
+            if target != username:
+                logger.info(
+                    "readd_suppression replace: username=%s handover_to=%s object_type=%s object_id=%s",
+                    username,
+                    target,
+                    object_type,
+                    object_id,
+                )
+            if target not in result:
+                result.append(target)
+        return result
